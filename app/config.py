@@ -29,7 +29,7 @@ class AppConfig:
     mwir_slice_start: int = 5
     mwir_slice_stop: int = 142
     rgb_slice_start: int = 0
-    rgb_slice_stop: int = -1
+    rgb_slice_stop: int = 3
     default_slice_start: int = 5
     default_slice_stop: int = -5
     fenix_slice_start: int = 20

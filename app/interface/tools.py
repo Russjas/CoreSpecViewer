@@ -391,6 +391,27 @@ def mask_by_cluster(obj, cluster_array, index):
     obj.update_lineage("mask", "mask", params )
     return obj
 
+def predict_mask_ET(obj, threshold=0.5):
+
+    msk = sm.predict_swir_mask(
+        obj.savgol,
+        obj.bands,
+        threshold=threshold
+    )
+
+    obj.add_temp_dataset("mask", data=msk)
+
+    params = {
+        "masking type": "ExtraTrees SWIR prediction",
+        "model": "swir_mask_extratrees_v1",
+        "threshold": threshold,
+    }
+
+    obj.update_lineage("mask", ["savgol", "bands"], params)
+
+    return obj
+
+
 # ===========Proven masking tools ============================================
 
 def mask_rect(obj, ymin, ymax, xmin, xmax, unmask = False):

@@ -162,7 +162,7 @@ class Dataset:
 
         elif self.ext == '.npy':
             # If it's a memmap and we're not creating new, just return
-            if isinstance(self.data, np.memmap) and not new:
+            if isinstance(self.data, np.memmap) and self.data.filename is not None:
                 source_path = Path(self.data.filename)
                 if self.path.exists() and source_path.samefile(self.path):
                     return

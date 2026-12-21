@@ -18,7 +18,7 @@ class MaskActions(BaseActions):
         """Define and register ribbon buttons"""
         
         self._register_group('Masking', [
-            
+            ("button", "Predict mask", self.act_predict_mask, "Generate an initial mask using the trained SWIR ExtraTrees model."),
             ("button", "Auto-mask by cluster", self.act_mask_by_cluster, "Clusters image into 2 classes, then masks the selected class. New, and experimental."),
             ("button", "New mask", lambda: self.act_mask_point('new'), "Creates a blank mask,\n then masks by correlation with selected pixel.", "Ctrl+W"),
             ("button", "Enhance mask", lambda: self.act_mask_point('enhance'), "Adds to existing mask by correlation with selected pixel", "Ctrl+E"),
@@ -50,7 +50,26 @@ class MaskActions(BaseActions):
             ])
     
     # -------- MASK actions --------
+    def act_predict_mask(self):
 
+        logger.info("Button clicked: Predict Mask")
+
+        valid_state, msg = self.cxt.requires(self.cxt.PROCESSED)
+
+        if not valid_state:
+            self._show_error("Predict Mask", msg)
+            return
+
+        try:
+            with busy_cursor("Predicting mask...", self.controller):
+                self.cxt.current = t.predict_mask_ET(self.cxt.current)
+
+        except (ImportError, RuntimeError, FileNotFoundError, ValueError) as e:
+            logger.warning(str(e))
+            self._show_error("Predict Mask", str(e))
+            return
+
+        self.controller.refresh()
     
 
     def sam_experiment(self, mode):

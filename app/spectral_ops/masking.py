@@ -25,9 +25,193 @@ part of this module due to hardware and environment requirements.
 """
 
 import logging
+import pickle
+from pathlib import Path
 
 import cv2
 import numpy as np
+from scipy.ndimage import uniform_filter
+
+from .processing import remove_cont
+
+try:
+    import sklearn
+    from sklearn.ensemble import ExtraTreesClassifier
+    
+
+    SWIR_MASK_MODEL_PATH = (
+    Path(__file__).resolve().parents[2]
+    / "resources"
+    / "swir_mask_extratrees_v1.pkl"
+    ) 
+
+    
+    def load_swir_mask_model():
+        if sklearn.__version__ != "1.9.0":
+            raise RuntimeError(
+                "The SWIR masking model requires scikit-learn 1.9.0."
+            )
+
+        with SWIR_MASK_MODEL_PATH.open("rb") as f:
+            return pickle.load(f)
+
+    SWIR_MASK_MODEL = load_swir_mask_model()
+except (ImportError, OSError, RuntimeError):
+    SWIR_MASK_MODEL = None
+
+
+def swir_model_input(reflectance, bands, n_bands=64, wvl_min = 1100, wvl_max = 2400, fwhm=None):
+
+    H, W, B = reflectance.shape
+    bands = np.asarray(bands, dtype=np.float32)
+
+    # ---------------------------------------------------------
+    # 1. Convolve onto standard model grid
+    # ---------------------------------------------------------
+
+    grid = np.linspace(wvl_min, wvl_max, n_bands, dtype=np.float32)
+    
+    target_fwhm = np.mean(np.diff(grid))
+
+    if fwhm is None:
+        kernel_fwhm = target_fwhm
+    else:
+        kernel_fwhm = np.sqrt(target_fwhm**2 - fwhm**2)
+
+    sigma = kernel_fwhm / 2.355
+
+    distance = bands[:, None] - grid[None, :]
+
+    weights = np.exp(-0.5 * (distance / sigma)**2)
+
+    weights[np.abs(distance) > 3 * sigma] = 0
+
+    # Account for unequal native band spacing
+    weights *= np.gradient(bands)[:, None]
+
+    weights /= weights.sum(axis=0, keepdims=True)
+
+    R = np.empty((H, W, n_bands), dtype=np.float32)
+
+    for i in range(0, H, 64):
+        R[i:i+64] = reflectance[i:i+64].astype(np.float32) @ weights
+
+    R = np.nan_to_num(R)
+
+    # ---------------------------------------------------------
+    # 2. Brightness and normalised reflectance
+    # ---------------------------------------------------------
+
+    brightness = np.maximum(R.mean(axis=-1), 1e-4)
+
+    normalised = R / brightness[..., None]
+
+    # 24 evenly distributed spectral features
+    pick = np.linspace(0, n_bands - 1, 24).astype(int)
+
+    normalised_reflectance = normalised[..., pick]
+
+    # ---------------------------------------------------------
+    # 3. Continuum removal
+    # ---------------------------------------------------------
+
+    CR = remove_cont(R)
+
+    CR = CR[..., pick]
+
+    # ---------------------------------------------------------
+    # 4. Absorption depth features
+    # ---------------------------------------------------------
+
+    def depth(left, centre, right):
+
+        L = R[..., np.argmin(np.abs(grid - left))]
+        C = R[..., np.argmin(np.abs(grid - centre))]
+        U = R[..., np.argmin(np.abs(grid - right))]
+
+        t = (centre - left) / (right - left)
+
+        continuum = L * (1 - t) + U * t
+
+        return np.clip(
+            1 - C / np.maximum(continuum, 1e-4),
+            -0.5, 1.0
+        )
+
+    wood = np.minimum(
+        depth(1840, 1930, 2040) / 4,
+        depth(2040, 2100, 2160)
+    )
+
+    plastic = np.minimum(
+        depth(1680, 1730, 1790),
+        depth(2260, 2310, 2370)
+    )
+
+    mineral = np.maximum(
+        depth(2150, 2205, 2245),
+        depth(2280, 2335, 2385)
+    )
+
+    water = depth(1850, 1915, 1990)
+
+    lb = np.log(brightness)
+
+    maps = [lb, wood, plastic, mineral, water]
+
+    # ---------------------------------------------------------
+    # 5. Spatial neighbourhood features
+    # ---------------------------------------------------------
+
+    context = [
+        uniform_filter(m, size, mode="nearest")
+        for size in (5, 15)
+        for m in maps
+    ]
+
+    # ---------------------------------------------------------
+    # 6. Local brightness texture
+    # ---------------------------------------------------------
+
+    mu = uniform_filter(lb, 5, mode="nearest")
+
+    mu2 = uniform_filter(lb**2, 5, mode="nearest")
+
+    texture = np.sqrt(np.maximum(mu2 - mu**2, 0))
+
+    # ---------------------------------------------------------
+    # 7. Assemble model input
+    # ---------------------------------------------------------
+
+    X = np.concatenate([normalised_reflectance, CR, np.stack(maps + context + [texture], axis=-1)], axis=-1)
+
+    return np.nan_to_num(
+        X.reshape(H * W, -1)
+    ).astype(np.float32)
+
+
+def predict_swir_mask(reflectance, bands, threshold=0.5):
+    if SWIR_MASK_MODEL is None:
+        raise RuntimeError(
+        "SWIR masking model unavailable. "
+        "Check that scikit-learn 1.9.0 is installed "
+        "and the model file exists in resources.\n"
+        "To update the environment: conda env update -n specviewenv -f environment.yml"
+    ) 
+
+    if np.min(bands) > 1100 or np.max(bands) < 2400:
+        raise ValueError(
+            "The masking model requires SWIR wavelength coverage "
+            "from 1100 to 2400 nm."
+        )
+
+    X = swir_model_input(reflectance, bands, fwhm=None)
+
+    probability = SWIR_MASK_MODEL.predict_proba(X)[:, 1]
+    probability = probability.reshape(reflectance.shape[:2])
+
+    return (probability >= threshold).astype(np.uint8)
+
 
 logger = logging.getLogger(__name__)
 
