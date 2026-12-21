@@ -12,6 +12,7 @@ dependencies:
   - py-opencv=5.0=headless*
   - spectral
   - reportlab=4.4.10
+  - scikit-learn=1.9.0
   - pip
   - pip:
       - hylite==1.36
